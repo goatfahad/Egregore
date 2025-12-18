@@ -20,4 +20,4 @@ export interface SimulationParams {
 
 export const CANVAS_WIDTH = 1920;
 export const CANVAS_HEIGHT = 1080;
-export const AGENT_COUNT = 800;
+export const AGENT_COUNT = 3200;

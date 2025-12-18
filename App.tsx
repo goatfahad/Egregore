@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Agent, AGENT_COUNT, SimulationParams } from './types';
-import { initializeAgents, updateSimulation, analyzeSociety, SocietyStats } from './lib/egregore-engine';
+import { initializeAgents, updateSimulation, analyzeSociety, SocietyStats, injectAgents } from './lib/egregore-engine';
 import { SimulationCanvas } from './components/SimulationCanvas';
 import { GlassDock } from './components/GlassDock';
 import { NoiseOverlay } from './components/NoiseOverlay';
@@ -30,6 +30,10 @@ const App: React.FC = () => {
   // --- Initialization ---
   const handleRestart = () => {
     setAgents(initializeAgents(AGENT_COUNT, params));
+  };
+
+  const handleInject = () => {
+    setAgents(prev => injectAgents(prev, 5, params));
   };
 
   useEffect(() => {
@@ -84,6 +88,8 @@ const App: React.FC = () => {
         setParams={setParams} 
         stats={stats} 
         onOpenSettings={() => setShowSettings(true)}
+        onReset={handleRestart}
+        onInject={handleInject}
       />
 
       {/* 5. The Data Viz */}

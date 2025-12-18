@@ -10,7 +10,6 @@ export const SimulationCanvas: React.FC<SimulationCanvasProps> = ({ agents, open
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const frameRef = useRef(0);
 
-  // Handle Resize
   useLayoutEffect(() => {
     const handleResize = () => {
       const canvas = canvasRef.current;
@@ -39,7 +38,6 @@ export const SimulationCanvas: React.FC<SimulationCanvasProps> = ({ agents, open
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  // Draw Loop
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -54,45 +52,79 @@ export const SimulationCanvas: React.FC<SimulationCanvasProps> = ({ agents, open
       const offsetX = (canvas as any)._offsetX || 0;
       const offsetY = (canvas as any)._offsetY || 0;
 
-      // --- LAYER 1: CONNECTIONS ---
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)'; 
-      ctx.beginPath();
+      // --- Spatial Grid for Rendering ---
+      // We must rebuild a lightweight grid for line rendering optimization
+      // otherwise O(N^2) line checks will kill FPS for 3200 agents
+      const CELL_SIZE = 150 * scale;
+      const cols = Math.ceil(canvas.width / CELL_SIZE);
+      const rows = Math.ceil(canvas.height / CELL_SIZE);
+      const grid: number[][] = new Array(cols * rows);
+      for(let i=0; i<grid.length; i++) grid[i] = [];
 
-      // Pre-calc positions
       const positions = new Float32Array(agents.length * 2);
       for(let i=0; i<agents.length; i++) {
-        positions[i*2] = agents[i].x * scale + offsetX;
-        positions[i*2+1] = agents[i].y * scale + offsetY;
+        const x = agents[i].x * scale + offsetX;
+        const y = agents[i].y * scale + offsetY;
+        positions[i*2] = x;
+        positions[i*2+1] = y;
+        
+        const c = Math.floor(x / CELL_SIZE);
+        const r = Math.floor(y / CELL_SIZE);
+        if (c >= 0 && c < cols && r >= 0 && r < rows) {
+          grid[r * cols + c].push(i);
+        }
       }
 
-      const baseRadius = 150 * scale;
-      const baseRadiusSq = baseRadius * baseRadius;
-      // Influencer reach squared (4x radius)
-      const influencerRadiusSq = (baseRadius * 4) ** 2;
+      // --- LAYER 1: CONNECTIONS ---
+      ctx.lineWidth = 0.5; // Thinner lines for swarm
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.04)'; // Fainter lines
+      ctx.beginPath();
 
-      for (let i = 0; i < agents.length; i++) {
-        const ax = positions[i*2];
-        const ay = positions[i*2+1];
-        
-        for (let j = i + 1; j < agents.length; j++) {
-            if (Math.abs(agents[i].opinion - agents[j].opinion) < openMindedness) {
-                const bx = positions[j*2];
-                const by = positions[j*2+1];
-                const dx = ax - bx;
-                const dy = ay - by;
-                const distSq = dx*dx + dy*dy;
-                
-                // Check if connection is possible based on either agent's reach
-                const maxReachSq = (agents[i].isInfluencer || agents[j].isInfluencer) 
-                                   ? influencerRadiusSq 
-                                   : baseRadiusSq;
+      const baseRadiusSq = (150 * scale) ** 2;
 
-                if (distSq < maxReachSq) {
-                    ctx.moveTo(ax, ay);
-                    ctx.lineTo(bx, by);
-                }
-            }
+      // Iterate Grid Cells to draw local connections
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+           const cellIdx = r * cols + c;
+           const cellAgents = grid[cellIdx];
+           
+           // Check agents within this cell AND neighbor cells (to catch border crossings)
+           // Optimization: Only check Right, Bottom-Right, Bottom, Bottom-Left neighbors to avoid double counting
+           // This requires iterating agents in cell against agents in neighbor cells
+           
+           const neighborCells = [
+             cellIdx, // Self
+             cellIdx + 1, // Right
+             cellIdx + cols, // Bottom
+             cellIdx + cols + 1, // Bottom Right
+             cellIdx + cols - 1 // Bottom Left
+           ];
+
+           for (const i of cellAgents) {
+             for (const nIdx of neighborCells) {
+               if (nIdx < 0 || nIdx >= grid.length) continue;
+               const neighborAgents = grid[nIdx];
+               
+               for (const j of neighborAgents) {
+                 if (j <= i) continue; // Avoid duplicates and self
+
+                 // Logic Check
+                 if (Math.abs(agents[i].opinion - agents[j].opinion) < openMindedness) {
+                    const ax = positions[i*2];
+                    const ay = positions[i*2+1];
+                    const bx = positions[j*2];
+                    const by = positions[j*2+1];
+                    
+                    const dx = ax - bx;
+                    const dy = ay - by;
+                    if (dx*dx + dy*dy < baseRadiusSq) {
+                       ctx.moveTo(ax, ay);
+                       ctx.lineTo(bx, by);
+                    }
+                 }
+               }
+             }
+           }
         }
       }
       ctx.stroke();
@@ -107,13 +139,12 @@ export const SimulationCanvas: React.FC<SimulationCanvasProps> = ({ agents, open
         
         const hue = 190 + (agent.opinion * 150); 
         
-        let radius = 20 * scale;
-        let alpha = 0.6;
+        let radius = 10 * scale; // Reduced radius for swarm
+        let alpha = 0.5;
         
-        // Influencers have pulsating massive aura
         if (agent.isInfluencer) {
-            const pulse = Math.sin(frameRef.current * 0.05) * 0.5 + 1.5; // 1.0 to 2.0
-            radius = 60 * scale * pulse;
+            const pulse = Math.sin(frameRef.current * 0.05) * 0.5 + 1.5; 
+            radius = 40 * scale * pulse;
             alpha = 0.4;
         }
 
@@ -137,14 +168,12 @@ export const SimulationCanvas: React.FC<SimulationCanvasProps> = ({ agents, open
           const y = positions[i*2+1];
           
           if (agents[i].isZealot) {
-              // Draw Square for Zealots
-              const size = 6 * scale;
+              const size = 4 * scale; // Smaller zealots
               ctx.fillRect(x - size/2, y - size/2, size, size);
           } else {
-              // Draw Dot for Normies/Influencers
               ctx.beginPath();
-              // Influencers have slightly larger core
-              const coreSize = agents[i].isInfluencer ? 3 * scale : 1.5 * scale;
+              // Tiny neural cores
+              const coreSize = agents[i].isInfluencer ? 2.5 * scale : 0.8 * scale; 
               ctx.arc(x, y, coreSize, 0, Math.PI * 2);
               ctx.fill();
           }
