@@ -4,9 +4,10 @@ import { Agent, CANVAS_WIDTH, CANVAS_HEIGHT } from '../types';
 interface SimulationCanvasProps {
   agents: Agent[];
   openMindedness: number;
+  rigidity: boolean;
 }
 
-export const SimulationCanvas: React.FC<SimulationCanvasProps> = ({ agents, openMindedness }) => {
+export const SimulationCanvas: React.FC<SimulationCanvasProps> = ({ agents, openMindedness, rigidity }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const frameRef = useRef(0);
 
@@ -52,10 +53,7 @@ export const SimulationCanvas: React.FC<SimulationCanvasProps> = ({ agents, open
       const offsetX = (canvas as any)._offsetX || 0;
       const offsetY = (canvas as any)._offsetY || 0;
 
-      // --- Spatial Grid for Rendering ---
-      // We must rebuild a lightweight grid for line rendering optimization
-      // otherwise O(N^2) line checks will kill FPS for 3200 agents
-      const CELL_SIZE = 150 * scale;
+      const CELL_SIZE = (rigidity ? 60 : 250) * scale;
       const cols = Math.ceil(canvas.width / CELL_SIZE);
       const rows = Math.ceil(canvas.height / CELL_SIZE);
       const grid: number[][] = new Array(cols * rows);
@@ -76,45 +74,29 @@ export const SimulationCanvas: React.FC<SimulationCanvasProps> = ({ agents, open
       }
 
       // --- LAYER 1: CONNECTIONS ---
-      ctx.lineWidth = 0.5; // Thinner lines for swarm
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.04)'; // Fainter lines
+      ctx.lineWidth = 0.5;
+      ctx.strokeStyle = openMindedness > 0.9 ? 'rgba(255, 255, 255, 0.1)' : 'rgba(255, 255, 255, 0.04)';
       ctx.beginPath();
 
-      const baseRadiusSq = (150 * scale) ** 2;
+      const baseRadiusSq = CELL_SIZE ** 2;
 
-      // Iterate Grid Cells to draw local connections
       for (let r = 0; r < rows; r++) {
         for (let c = 0; c < cols; c++) {
            const cellIdx = r * cols + c;
            const cellAgents = grid[cellIdx];
-           
-           // Check agents within this cell AND neighbor cells (to catch border crossings)
-           // Optimization: Only check Right, Bottom-Right, Bottom, Bottom-Left neighbors to avoid double counting
-           // This requires iterating agents in cell against agents in neighbor cells
-           
-           const neighborCells = [
-             cellIdx, // Self
-             cellIdx + 1, // Right
-             cellIdx + cols, // Bottom
-             cellIdx + cols + 1, // Bottom Right
-             cellIdx + cols - 1 // Bottom Left
-           ];
+           const neighborCells = [cellIdx, cellIdx + 1, cellIdx + cols, cellIdx + cols + 1, cellIdx + cols - 1];
 
            for (const i of cellAgents) {
              for (const nIdx of neighborCells) {
                if (nIdx < 0 || nIdx >= grid.length) continue;
                const neighborAgents = grid[nIdx];
-               
                for (const j of neighborAgents) {
-                 if (j <= i) continue; // Avoid duplicates and self
-
-                 // Logic Check
+                 if (j <= i) continue;
                  if (Math.abs(agents[i].opinion - agents[j].opinion) < openMindedness) {
                     const ax = positions[i*2];
                     const ay = positions[i*2+1];
                     const bx = positions[j*2];
                     const by = positions[j*2+1];
-                    
                     const dx = ax - bx;
                     const dy = ay - by;
                     if (dx*dx + dy*dy < baseRadiusSq) {
@@ -131,18 +113,20 @@ export const SimulationCanvas: React.FC<SimulationCanvasProps> = ({ agents, open
 
       // --- LAYER 2: AGENT GLOWS ---
       ctx.globalCompositeOperation = 'screen'; 
-      
       for (let i=0; i<agents.length; i++) {
         const agent = agents[i];
         const x = positions[i*2];
         const y = positions[i*2+1];
         
-        const hue = 190 + (agent.opinion * 150); 
-        
-        let radius = 10 * scale; // Reduced radius for swarm
+        let hue = 190 + (agent.opinion * 150); 
         let alpha = 0.5;
-        
-        if (agent.isInfluencer) {
+        let radius = 10 * scale;
+
+        if (agent.isAnchor) {
+           hue = 0; // Harsh Red for Disinfo
+           alpha = 0.8;
+           radius = 15 * scale;
+        } else if (agent.isInfluencer) {
             const pulse = Math.sin(frameRef.current * 0.05) * 0.5 + 1.5; 
             radius = 40 * scale * pulse;
             alpha = 0.4;
@@ -150,30 +134,27 @@ export const SimulationCanvas: React.FC<SimulationCanvasProps> = ({ agents, open
 
         const gradient = ctx.createRadialGradient(x, y, 0, x, y, radius);
         gradient.addColorStop(0, `hsla(${hue}, 100%, 70%, ${alpha})`);
-        gradient.addColorStop(0.5, `hsla(${hue}, 100%, 50%, 0.1)`);
         gradient.addColorStop(1, `hsla(${hue}, 100%, 50%, 0)`);
-        
         ctx.fillStyle = gradient;
         ctx.beginPath();
         ctx.arc(x, y, radius, 0, Math.PI * 2);
         ctx.fill();
       }
 
-      // --- LAYER 3: CORES (IDENTITY) ---
+      // --- LAYER 3: CORES ---
       ctx.globalCompositeOperation = 'source-over';
-      ctx.fillStyle = '#FFFFFF';
-      
       for (let i=0; i<agents.length; i++) {
           const x = positions[i*2];
           const y = positions[i*2+1];
+          const agent = agents[i];
+          ctx.fillStyle = agent.isAnchor ? '#FF3333' : '#FFFFFF';
           
-          if (agents[i].isZealot) {
-              const size = 4 * scale; // Smaller zealots
+          if (agent.isZealot || agent.isAnchor) {
+              const size = (agent.isAnchor ? 6 : 4) * scale;
               ctx.fillRect(x - size/2, y - size/2, size, size);
           } else {
               ctx.beginPath();
-              // Tiny neural cores
-              const coreSize = agents[i].isInfluencer ? 2.5 * scale : 0.8 * scale; 
+              const coreSize = agent.isInfluencer ? 2.5 * scale : 0.8 * scale; 
               ctx.arc(x, y, coreSize, 0, Math.PI * 2);
               ctx.fill();
           }
@@ -181,8 +162,7 @@ export const SimulationCanvas: React.FC<SimulationCanvasProps> = ({ agents, open
     };
 
     render();
-
-  }, [agents, openMindedness]);
+  }, [agents, openMindedness, rigidity]);
 
   return (
     <canvas 

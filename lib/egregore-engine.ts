@@ -1,4 +1,4 @@
-import { Agent, CANVAS_HEIGHT, CANVAS_WIDTH, SimulationParams } from '../types';
+import { Agent, CANVAS_HEIGHT, CANVAS_WIDTH, SimulationParams, HEGSELMANN_POINT } from '../types';
 
 export const initializeAgents = (count: number, params?: Partial<SimulationParams>): Agent[] => {
   const zealotRatio = params?.zealotRatio || 0;
@@ -21,6 +21,7 @@ const createAgent = (id: number, zealotRatio: number, influencerRatio: number): 
     opinion: Math.random(),
     isZealot,
     isInfluencer,
+    isAnchor: false
   };
 };
 
@@ -32,7 +33,22 @@ export const injectAgents = (currentAgents: Agent[], count: number, params: Simu
   return [...currentAgents, ...newAgents];
 };
 
-// --- Spatial Hash Grid ---
+export const triggerShock = (agents: Agent[]): Agent[] => {
+  return agents.map(agent => {
+    if (Math.random() < 0.2) { // 20% affected
+      return {
+        ...agent,
+        x: Math.random() * CANVAS_WIDTH,
+        y: Math.random() * CANVAS_HEIGHT,
+        opinion: Math.random(),
+        vx: (Math.random() - 0.5) * 5,
+        vy: (Math.random() - 0.5) * 5,
+      };
+    }
+    return agent;
+  });
+};
+
 const GRID_CELL_SIZE = 150;
 const COLS = Math.ceil(CANVAS_WIDTH / GRID_CELL_SIZE);
 const ROWS = Math.ceil(CANVAS_HEIGHT / GRID_CELL_SIZE);
@@ -40,19 +56,16 @@ const ROWS = Math.ceil(CANVAS_HEIGHT / GRID_CELL_SIZE);
 const getGridIndex = (x: number, y: number): number => {
   const col = Math.floor(x / GRID_CELL_SIZE);
   const row = Math.floor(y / GRID_CELL_SIZE);
-  // Clamp to bounds
   const c = Math.max(0, Math.min(COLS - 1, col));
   const r = Math.max(0, Math.min(ROWS - 1, row));
   return r * COLS + c;
 };
 
 export const updateSimulation = (agents: Agent[], params: SimulationParams): Agent[] => {
-  const interactionRadius = 150; 
+  const baseInteractionRadius = params.algorithmMode ? 60 : 250; 
   const attractionStrength = 0.025; 
   const friction = 0.93; 
 
-  // 1. Build Grid (O(N))
-  // Using an array of arrays is performant enough for N=3200 in JS V8
   const grid: number[][] = new Array(COLS * ROWS);
   for(let i=0; i<grid.length; i++) grid[i] = [];
 
@@ -61,15 +74,30 @@ export const updateSimulation = (agents: Agent[], params: SimulationParams): Age
     grid[idx].push(i);
   }
 
-  // 2. Update Agents
+  // Handle Dynamic "Anchor" creation based on Disinfo slider
+  // Disinfo creates permanent extremist anchors that pull others
+  const anchorCount = Math.floor(params.radicalization * 100);
+  
   return agents.map((agent, i) => {
-    // Zealot Physics (Simplified)
+    // If agent is one of the designated anchors (first N based on slider)
+    const isActuallyAnchor = i < anchorCount;
+    if (isActuallyAnchor) {
+      // Anchors are static and extreme
+      const fixedOpinion = (i % 2 === 0) ? 0.01 : 0.99; // Extreme poles
+      return {
+        ...agent,
+        isAnchor: true,
+        opinion: fixedOpinion,
+        vx: 0,
+        vy: 0
+      };
+    }
+
     if (agent.isZealot) {
       let newX = agent.x + agent.vx;
       let newY = agent.y + agent.vy;
       if (newX < 0 || newX > CANVAS_WIDTH) agent.vx *= -1;
       if (newY < 0 || newY > CANVAS_HEIGHT) agent.vy *= -1;
-      
       return {
         ...agent,
         x: Math.max(0, Math.min(CANVAS_WIDTH, newX)),
@@ -86,7 +114,6 @@ export const updateSimulation = (agents: Agent[], params: SimulationParams): Age
     
     const opinionInertia = agent.isInfluencer ? 0.005 : 0.08; 
 
-    // Find Neighbors via Grid (Check 3x3 cells)
     const col = Math.floor(agent.x / GRID_CELL_SIZE);
     const row = Math.floor(agent.y / GRID_CELL_SIZE);
 
@@ -101,15 +128,10 @@ export const updateSimulation = (agents: Agent[], params: SimulationParams): Age
         for (const j of neighbors) {
            if (i === j) continue;
            const neighbor = agents[j];
-           
            const dx = neighbor.x - agent.x;
            const dy = neighbor.y - agent.y;
            
-           const effectiveRadius = neighbor.isInfluencer ? interactionRadius * 4 : interactionRadius;
-           
-           // If influencer is far, we might miss them with simple grid check
-           // (Advanced fix: Influencers add themselves to multiple grid cells. 
-           //  For now, standard grid is fine for swarm behavior).
+           const effectiveRadius = neighbor.isInfluencer ? baseInteractionRadius * 3 : baseInteractionRadius;
            
            if (Math.abs(dx) > effectiveRadius || Math.abs(dy) > effectiveRadius) continue;
 
@@ -118,8 +140,9 @@ export const updateSimulation = (agents: Agent[], params: SimulationParams): Age
            if (distSq < effectiveRadius * effectiveRadius) {
              const opinionDiff = Math.abs(neighbor.opinion - agent.opinion);
              
+             // The Bounded Confidence Rule
              if (opinionDiff < params.openMindedness) {
-               const weight = (neighbor.isInfluencer || neighbor.isZealot) ? 5 : 1;
+               const weight = (neighbor.isInfluencer || neighbor.isZealot || neighbor.isAnchor) ? 8 : 1;
                opinionSum += neighbor.opinion * weight;
                count += weight;
 
@@ -136,9 +159,16 @@ export const updateSimulation = (agents: Agent[], params: SimulationParams): Age
     }
 
     const targetOpinion = opinionSum / count;
-    const noise = (Math.random() - 0.5) * params.radicalization * 0.05;
+    // Base radicalization adds a tiny bit of random drift, but slider now also creates Anchors
+    const noise = (Math.random() - 0.5) * (params.radicalization * 0.02);
     
     let newOpinion = agent.opinion + (targetOpinion - agent.opinion) * opinionInertia + noise;
+    
+    // Total Consensus behavior: if open mindedness is extremely high, accelerate convergence
+    if (params.openMindedness > 0.8) {
+       newOpinion = agent.opinion + (targetOpinion - agent.opinion) * 0.3;
+    }
+
     newOpinion = Math.max(0, Math.min(1, newOpinion));
 
     let newVx = (agent.vx + forceX) * friction;
@@ -162,6 +192,7 @@ export const updateSimulation = (agents: Agent[], params: SimulationParams): Age
       vx: newVx,
       vy: newVy,
       opinion: newOpinion,
+      isAnchor: isActuallyAnchor
     };
   });
 };
